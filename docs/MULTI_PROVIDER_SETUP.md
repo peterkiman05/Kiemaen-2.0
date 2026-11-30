@@ -2,8 +2,20 @@
 
 This repository and Render service are separate from the original Kiemaen project. Changes here do not modify `peterkiman05/kiemaen-ai`.
 
-## External AI providers
-Configure provider API credentials in Render **Environment**, never in Git or chat:
+## Use delegation directly from chat
+Sign in to the KIEMAEN 2.0 browser app, then send one of these commands:
+
+```text
+DELEGATE: Research the best approach and return a sourced plan.
+DELEGATE [openai,gemini]: Critique this architecture and identify risks.
+AI_TASK_STATUS: <task-id>
+VERIFY_AI_TASK: <task-id> | describe the evidence you personally checked
+```
+
+If no providers are named, KIEMAEN selects from the configured API keys. The `[openai,gemini]` form requests parallel consultation; all selected keys must be configured. The browser's existing OTP/session cookie is accepted by the delegation endpoints. Tasks are scoped to the authenticated account.
+
+## Provider API credentials
+Configure credentials in Render **Environment**, never in Git or chat:
 - `OPENAI_API_KEY`
 - `GEMINI_API_KEY`
 - `ANTHROPIC_API_KEY`
@@ -15,28 +27,19 @@ Optional model overrides:
 
 Provider API usage can be billed separately from consumer chat subscriptions. Set provider billing/usage caps yourself. KIEMAEN does not create provider keys or enable paid billing.
 
-## Delegation API
-Authenticated endpoints under `/api/delegation`:
-- `GET /status` — configured provider names (never returns secret values)
-- `POST /tasks` — submit work
-- `GET /tasks` — recent tasks for the signed-in user
-- `GET /tasks/{task_id}` — task result/status
-- `POST /tasks/{task_id}/verify` — submit evidence after independently checking the deliverable
+## Verification semantics
+Provider output means only that a model generated a response. It does **not** prove the provider edited a repository, deployed code, operated a phone, or completed another external action. A task remains `awaiting_verification` until the signed-in user submits an evidence attestation. The attestation is user-reported, not machine-verified.
 
-Single-provider task example:
-```json
-{"prompt":"Research and prepare a short comparison with source links.","task_type":"research","provider":"gemini"}
-```
+## Current reliability boundary
+The task queue currently runs in the web process and stores task rows in SQLite at `KIEMAEN_TASK_DB` or `/tmp/kiemaen2_tasks.sqlite3`. Render's filesystem is ephemeral unless persistent storage is configured; the free service does not have a durable local disk. Task records can disappear after restart/deploy, and in-process work can be interrupted. Do not use this prototype for irreversible or unattended actions.
 
-Parallel provider consultation (all requested keys must be configured):
-```json
-{"prompt":"Review this plan for correctness, risks, and missing steps.","task_type":"analysis","providers":["openai","gemini","anthropic"]}
-```
-
-Use the interactive API page at `/docs` after signing in; select `POST /api/delegation/tasks`, submit the JSON, then poll the returned `status_url`. A provider response is not proof that an external action was executed. Tasks remain `awaiting_verification` until the user submits evidence. This is a deliberate confirmation gateway.
-
-## Reliability boundary — still being upgraded
-The task queue currently runs inside the web process and stores records in SQLite at `/tmp/kiemaen2_tasks.sqlite3`. Render's filesystem is ephemeral by default, so task history can disappear after a restart or deploy. FastAPI in-process background work is suitable for small operations, not durable long-running agent jobs. Do not rely on this prototype for unattended, irreversible operations. A persistent database/managed queue and separate worker are the next reliability upgrade.
+## Architecture path toward the main goal
+1. Durable task state in the existing configured PostgreSQL database, with idempotent enqueue and recovery.
+2. A separately managed worker/polling loop with bounded retries, deadlines, cancellation, provider cost ceilings and task event history.
+3. A typed tool catalog (MCP or tightly scoped REST adapters) that executes real actions; model API calls alone are not action connectors.
+4. Risk policy: read-only research can run automatically; repo writes/deploys/device actions require a preview and explicit approval; destructive/financial actions require a stronger confirmation.
+5. Evidence receipts from the tool itself (commit SHA, deploy ID/health result, device command receipt, artifact URL/hash), not a model's self-report.
+6. Tests for auth isolation, provider failure/partial success, retry/idempotency, prompt injection in files/web content, approval rejection, and recovery after restart.
 
 ## Render
 Service: `Kiemaen-2.0-2`, branch `main`, free plan.
