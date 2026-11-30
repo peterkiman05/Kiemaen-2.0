@@ -1,24 +1,44 @@
 # KIEMAEN 2.0 — independent runtime
 
-This repository is an independent deployment of the Kiemaen web/backend and companion foundations. It does not write to the original `peterkiman05/kiemaen-ai` repository or its Render service.
+This repository and Render service are separate from the original Kiemaen project. Changes here do not modify `peterkiman05/kiemaen-ai`.
 
-## External AI delegation
-The authenticated API is mounted at `/api/delegation`:
-- `GET /status` — provider-key presence and verification policy
-- `POST /tasks` — enqueue a prompt for a configured provider
-- `GET /tasks` and `GET /tasks/{task_id}` — owned task status and result
-- `POST /tasks/{task_id}/verify` — user submits evidence after independently checking the deliverable
-
-Set provider API credentials only in Render **Environment** (never commit or paste keys into source):
+## External AI providers
+Configure provider API credentials in Render **Environment**, never in Git or chat:
 - `OPENAI_API_KEY`
 - `GEMINI_API_KEY`
 - `ANTHROPIC_API_KEY`
 
-Optional model overrides: `KIEMAEN_OPENAI_MODEL`, `KIEMAEN_GEMINI_MODEL`, `KIEMAEN_ANTHROPIC_MODEL`.
-A ChatGPT or Gemini consumer subscription does not automatically include API credits; provider API usage may incur separate charges. Configure only providers you intend to use and set billing/usage limits at each provider.
+Optional model overrides:
+- `KIEMAEN_OPENAI_MODEL`
+- `KIEMAEN_GEMINI_MODEL`
+- `KIEMAEN_ANTHROPIC_MODEL`
 
-## Important task semantics
-A provider response means only **response received**; it does not prove that the provider changed a repository, deployed code, operated a phone, or completed another external action. The task remains `awaiting_verification` until the signed-in user submits evidence. The current task queue is in-process with SQLite at `/tmp/kiemaen2_tasks.sqlite3`; it is a first-stage queue, not yet a durable distributed worker. Render's ephemeral filesystem can lose task history on restart/deploy. Do not use it for irreversible or unattended actions.
+Provider API usage can be billed separately from consumer chat subscriptions. Set provider billing/usage caps yourself. KIEMAEN does not create provider keys or enable paid billing.
+
+## Delegation API
+Authenticated endpoints under `/api/delegation`:
+- `GET /status` — configured provider names (never returns secret values)
+- `POST /tasks` — submit work
+- `GET /tasks` — recent tasks for the signed-in user
+- `GET /tasks/{task_id}` — task result/status
+- `POST /tasks/{task_id}/verify` — submit evidence after independently checking the deliverable
+
+Single-provider task example:
+```json
+{"prompt":"Research and prepare a short comparison with source links.","task_type":"research","provider":"gemini"}
+```
+
+Parallel provider consultation (all requested keys must be configured):
+```json
+{"prompt":"Review this plan for correctness, risks, and missing steps.","task_type":"analysis","providers":["openai","gemini","anthropic"]}
+```
+
+Use the interactive API page at `/docs` after signing in; select `POST /api/delegation/tasks`, submit the JSON, then poll the returned `status_url`. A provider response is not proof that an external action was executed. Tasks remain `awaiting_verification` until the user submits evidence. This is a deliberate confirmation gateway.
+
+## Reliability boundary — still being upgraded
+The task queue currently runs inside the web process and stores records in SQLite at `/tmp/kiemaen2_tasks.sqlite3`. Render's filesystem is ephemeral by default, so task history can disappear after a restart or deploy. FastAPI in-process background work is suitable for small operations, not durable long-running agent jobs. Do not rely on this prototype for unattended, irreversible operations. A persistent database/managed queue and separate worker are the next reliability upgrade.
 
 ## Render
-Python web service, branch `main`, build `pip install -r requirements.txt`, start `uvicorn main:app --host 0.0.0.0 --port $PORT`. Free plan. Provider keys are intentionally not present in the repository.
+Service: `Kiemaen-2.0-2`, branch `main`, free plan.
+Build: `pip install -r requirements.txt`
+Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
