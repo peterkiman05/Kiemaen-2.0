@@ -48,9 +48,11 @@ async def lifespan(app):
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     await init_memory_store()
+    await init_delegation()
     try:
         yield
     finally:
+        await shutdown_delegation()
         await close_memory_store()
 
 import os
@@ -64,7 +66,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dotenv import load_dotenv
 
 from core.brain import ask_kiemaen
-from core.delegation import (router as delegation_router, submit_task, get_owned_task, verify_owned_task)
+from core.delegation import (router as delegation_router, submit_task, get_owned_task, verify_owned_task, init_delegation, shutdown_delegation, delegation_storage_mode, delegation_db_status)
 from core.memory_store import (
     init_memory_store, close_memory_store, memory_store_status,
     memory_store_configured, clear_conversation_history,
@@ -240,6 +242,7 @@ async def me(session_token: str = Cookie(default=None)):
 async def capabilities():
     """Expose an honest, runtime-aware feature and limitation inventory."""
     configured_memory_db = memory_store_configured()
+    task_storage = delegation_storage_mode()
     providers = [
         name for name, env_name in (
             ("openai", "OPENAI_API_KEY"),
@@ -265,8 +268,7 @@ async def capabilities():
         ],
         "not_yet_integrated": [
             "Provider APIs alone do not execute browser, GitHub, deployment or phone actions; separately authorized tool adapters are required",
-            "Durable distributed worker/queue and guaranteed recovery across Render restarts",
-            "Task persistence across deploys while using ephemeral SQLite fallback",
+            "Separate worker service and multi-instance queue coordination (worker currently runs within the web process)",
             "Independent evidence collection or machine-verified completion",
             "MCP/A2A tool catalog, scoped connector permissions and approval UI",
             "OS-isolated code sandbox and autonomous software delivery",
@@ -277,8 +279,9 @@ async def capabilities():
             "conversation_memory": memory_store_status(),
             "conversation_database_configured": configured_memory_db,
             "accounts_sessions_planner": "legacy SQLite",
-            "delegated_task_storage": "SQLite at KIEMAEN_TASK_DB or /tmp/kiemaen2_tasks.sqlite3 (ephemeral unless externally mounted)",
-            "task_worker": "in-process FastAPI background execution",
+            "delegated_task_storage": task_storage,
+            "delegation_database_status": delegation_db_status(),
+            "task_worker": "single-process database-backed polling worker with startup recovery",
         },
     }
 
@@ -436,7 +439,7 @@ async def chat(
                 task_kind = "analysis"
             else:
                 task_kind = "general"
-            queued = submit_task(user["username"],task_prompt,task_kind,selected)
+            queued = await submit_task(user["username"],task_prompt,task_kind,selected)
             names = ", ".join(queued["providers_requested"])
             return {"status":"ok","response":(
                 "**Delegation queued**\n\nTask ID: "+queued["task_id"]+"\nProviders: "+names+
@@ -450,7 +453,7 @@ async def chat(
             if not user["id"]:
                 return {"status":"error","response":"Sign in to view delegated tasks.","category":"delegation"}
             task_id = stripped_cmd.split(":",1)[1].strip()
-            task = get_owned_task(user["username"],task_id)
+            task = await get_owned_task(user["username"],task_id)
             if not task:
                 return {"status":"error","response":"Task not found in your account. Ephemeral task history may have been lost after a restart.","category":"delegation"}
             result_text = task.get("result") or "No provider result yet."
@@ -474,7 +477,7 @@ async def chat(
             task_id,sep,evidence = body.partition("|")
             if not sep or len(evidence.strip()) < 8:
                 return {"status":"ok","response":"Use: VERIFY_AI_TASK: <task-id> | describe the evidence you personally checked (at least 8 characters).","category":"delegation"}
-            verified,error = verify_owned_task(user["username"],task_id.strip(),evidence.strip())
+            verified,error = await verify_owned_task(user["username"],task_id.strip(),evidence.strip())
             if error=="not_found": return {"status":"error","response":"Task not found in your account.","category":"delegation"}
             if error=="not_ready": return {"status":"error","response":"This task has no completed provider response to verify yet.","category":"delegation"}
             return {"status":"ok","response":"Task marked verified by your attestation. KIEMAEN has not independently validated the external action.","category":"delegation","task_id":task_id.strip(),"task_status":"verified_by_user"}
