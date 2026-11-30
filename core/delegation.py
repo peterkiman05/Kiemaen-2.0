@@ -109,14 +109,17 @@ async def run_task(task_id,providers):
         c.execute("UPDATE delegated_tasks SET status='failed',error=?,updated=? WHERE id=?",(json.dumps(failures),time.time(),task_id));c.commit()
     finally: c.close()
 
-def submit_task(owner: str, prompt: str, task_type: str, requested_provider, background: BackgroundTasks):
+def submit_task(owner: str, prompt: str, task_type: str, requested_provider, background: Optional[BackgroundTasks] = None):
     """Create a delegated task for a trusted server-derived account owner."""
     providers=choose(requested_provider,task_type.lower())
     tid=str(uuid.uuid4());now=time.time();c=db()
     c.execute("INSERT INTO delegated_tasks(id,owner,prompt,kind,status,created,updated) VALUES(?,?,?,?,?,?,?)",
               (tid,owner,prompt,task_type,"queued",now,now))
     c.commit();c.close()
-    background.add_task(run_task,tid,providers)
+    if background is not None:
+        background.add_task(run_task,tid,providers)
+    else:
+        asyncio.create_task(run_task(tid,providers))
     return {"task_id":tid,"status":"queued","status_url":"/api/delegation/tasks/"+tid,
             "verification_required":True,"providers_requested":providers}
 
