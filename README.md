@@ -14,6 +14,6 @@ An independent KIEMAEN replica and early multi-provider orchestration runtime. T
 - Chat task commands: `DELEGATE:`, `AI_TASK_STATUS:`, `VERIFY_AI_TASK:`.
 
 ## Important limitations
-This is not yet a fully autonomous production agent. Provider APIs generate work products; they are not automatically connected to consumer ChatGPT/Gemini apps or authorized GitHub, browser, deployment or phone action tools. Task persistence/worker durability, external action receipts, a sandbox, and full verification are still being built. Current task SQLite may be lost on Render restart/deploy.
+This is not yet a fully autonomous production agent. Provider APIs generate work products; they are not automatically connected to consumer ChatGPT/Gemini apps or authorized GitHub, browser, deployment or phone action tools. Task state is now database-backed when `DATABASE_URL` is configured, with a polling worker and startup recovery. The SQLite fallback on Render can still lose records. A separate scalable worker, action receipts, sandbox, and machine-verifiable completion are still being built.
 
 See [the setup and architecture guide](docs/MULTI_PROVIDER_SETUP.md) and [the goal-alignment audit](docs/GOAL_AUDIT_2026-11-30.md).
