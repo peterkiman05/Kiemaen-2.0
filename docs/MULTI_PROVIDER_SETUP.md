@@ -31,7 +31,7 @@ Provider API usage can be billed separately from consumer chat subscriptions. Se
 Provider output means only that a model generated a response. It does **not** prove the provider edited a repository, deployed code, operated a phone, or completed another external action. A task remains `awaiting_verification` until the signed-in user submits an evidence attestation. The attestation is user-reported, not machine-verified.
 
 ## Current reliability boundary
-The task queue currently runs in the web process and stores task rows in SQLite at `KIEMAEN_TASK_DB` or `/tmp/kiemaen2_tasks.sqlite3`. Render's filesystem is ephemeral unless persistent storage is configured; the free service does not have a durable local disk. Task records can disappear after restart/deploy, and in-process work can be interrupted. Do not use this prototype for irreversible or unattended actions.
+Task state now uses the configured `KIEMAEN_TASK_DATABASE_URL` or `DATABASE_URL` when available, with a SQLite fallback at `KIEMAEN_TASK_DB` or `/tmp/kiemaen2_tasks.sqlite3`. The single-process polling worker claims queued rows from the database, records task events, and re-queues interrupted `running` tasks on startup. This gives restart recovery when the configured database is persistent. If the app is using SQLite fallback on Render's ephemeral filesystem, history can still disappear on restart/deploy. The worker is not yet a separate scalable Render worker and multi-instance locking/idempotency still need hardening. Do not use this stage for irreversible unattended actions.
 
 ## Architecture path toward the main goal
 1. Durable task state in the existing configured PostgreSQL database, with idempotent enqueue and recovery.
