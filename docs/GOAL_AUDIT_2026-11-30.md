@@ -18,7 +18,7 @@ Reviewed the live GitHub `main` tree (54 tracked files), key application/auth/pr
 | Task completion truth | User evidence attestation | Safe but self-reported; not independent tool evidence |
 | Queue durability | Database-backed task/event tables, polling worker, startup re-queue of interrupted tasks and bounded retry count | Improved; persistence depends on `DATABASE_URL`/`KIEMAEN_TASK_DATABASE_URL`; fallback SQLite is still ephemeral, and worker is single-process |
 | Persistent DB | Conversation memory and delegation queue can use configured PostgreSQL; browser accounts/sessions/planner remain legacy SQLite | Partial; account/session persistence and planner migration remain open |
-| Actual external execution | No complete MCP/REST action catalog or action receipts | Critical gap |
+| Actual external execution | Native provider web-search tools are enabled for research; no complete MCP/REST action catalog or browser/repo/deploy action receipts | Critical gap remains for actions, research capability improved |
 | Tool safety | Some existing admin/device scoping, but no universal approval workflow around agent tool calls | Partial |
 | Verification/testing | Startup logs/root 200; no end-to-end provider or mobile acceptance suite | Insufficient evidence for production autonomy |
 | Replica completeness | Selected source mirror, not byte-for-byte parity; 54 tracked files | Not a complete exact replica |
@@ -51,6 +51,7 @@ Primary references:
 - `/capabilities` was rewritten to report configured provider names without exposing keys and to list the major limitations honestly.
 - Chat exception handling now logs server-side and returns a sanitized HTTP 500 instead of exposing raw internal exception text in a successful HTTP response.
 - Delegation now stores task/event records in the configured PostgreSQL URL when present, runs a database polling worker, requeues interrupted tasks on startup, and limits worker retries. The local/Render fallback remains SQLite.
+- Research tasks now use provider-hosted web search/grounding for OpenAI, Gemini and Anthropic, with citation URLs collected into the returned deliverable. Anthropic searches are capped per task; provider costs remain separate.
 - Added per-account task budget (5/hour), provider output token caps, provider model lifecycle refresh and safer specialist system instructions.
 - The latest `/capabilities` endpoint reports actual task-storage mode and database readiness without exposing secrets.
 - Setup/README now document the user workflow, API billing separation and current durability boundary.
