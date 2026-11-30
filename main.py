@@ -57,6 +57,7 @@ import os
 import difflib
 import re
 import logging
+import json
 from fastapi import FastAPI, Form, File, UploadFile, Cookie, Response, Request, Depends, HTTPException, Header
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -426,7 +427,16 @@ async def chat(
             task_prompt = match.group(2).strip()
             if len(task_prompt) < 3:
                 return {"status":"error","response":"Please include the task after DELEGATE:.","category":"delegation"}
-            queued = submit_task(user["username"],task_prompt,"general",selected)
+            task_lower = task_prompt.lower()
+            if any(word in task_lower for word in ("research", "sources", "latest", "compare", "investigate")):
+                task_kind = "research"
+            elif any(word in task_lower for word in ("code", "debug", "implement", "refactor", "program", "repository")):
+                task_kind = "coding"
+            elif any(word in task_lower for word in ("analyze", "analyse", "evaluate", "critique", "architecture", "strategy")):
+                task_kind = "analysis"
+            else:
+                task_kind = "general"
+            queued = submit_task(user["username"],task_prompt,task_kind,selected)
             names = ", ".join(queued["providers_requested"])
             return {"status":"ok","response":(
                 "**Delegation queued**\n\nTask ID: "+queued["task_id"]+"\nProviders: "+names+
