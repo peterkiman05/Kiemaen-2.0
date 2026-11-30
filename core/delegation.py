@@ -260,7 +260,7 @@ async def _worker_loop():
             _worker_wake.clear()
             async with TASK_ENGINE.begin() as conn:
                 row = (await conn.execute(text(
-                    "SELECT id,owner,prompt,kind,attempts FROM kiemaen_delegated_tasks WHERE status='queued' ORDER BY created LIMIT 1"
+                    "SELECT id,owner,prompt,kind,provider,attempts FROM kiemaen_delegated_tasks WHERE status='queued' ORDER BY created LIMIT 1"
                 ))).mappings().first()
                 if row:
                     await conn.execute(text(
@@ -268,9 +268,15 @@ async def _worker_loop():
                     ), {"now": time.time(), "id": row["id"]})
                     await _event(conn, row["id"], row["owner"], "worker_started", "Attempt " + str(row["attempts"] + 1))
             if row:
+                if row["attempts"] >= 3:
+                    async with TASK_ENGINE.begin() as conn:
+                        await conn.execute(text(
+                            "UPDATE kiemaen_delegated_tasks SET status='failed',error=:error,updated=:now WHERE id=:id"
+                        ), {"error":"Worker retry budget exhausted after interrupted attempts.", "now":time.time(), "id":row["id"]})
+                        await _event(conn,row["id"],row["owner"],"worker_exhausted","Retry budget exhausted")
+                    continue
                 providers = json.loads(row.get("provider") or "[]")
                 if not providers:
-                    # Providers are saved as a JSON list in the queued row.
                     providers = [p for p in ("openai", "gemini", "anthropic") if os.getenv(PROVIDER_KEY[p])]
                 await _execute_task(row["id"], row["owner"], row["prompt"], providers)
                 continue
