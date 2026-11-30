@@ -176,13 +176,34 @@ def choose(requested, kind: str):
     return [preferred] if preferred in configured else [configured[0]]
 
 
-async def provider_call(name: str, prompt: str):
+async def provider_call(name: str, prompt: str, kind: str = "general"):
     key = os.getenv(PROVIDER_KEY[name], "")
     if not key:
         raise RuntimeError(name + " provider key is not configured")
     model = os.getenv(MODEL_ENV[name], DEFAULT_MODELS[name])
-    async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0)) as client:
+    research = kind.lower() == "research"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
         if name == "openai":
+            if research:
+                response = await client.post(
+                    "https://api.openai.com/v1/responses",
+                    headers={"Authorization": "Bearer " + key},
+                    json={"model": model, "instructions": SPECIALIST_SYSTEM,
+                          "input": prompt, "max_output_tokens": TASK_MAX_OUTPUT_TOKENS,
+                          "tools": [{"type": "web_search"}], "tool_choice": "required"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                texts, sources = [], []
+                for item in payload.get("output", []):
+                    for block in item.get("content", []):
+                        if block.get("type") in {"output_text", "text"}:
+                            texts.append(block.get("text", ""))
+                        for annotation in block.get("annotations", []):
+                            if annotation.get("type") == "url_citation" and annotation.get("url"):
+                                sources.append((annotation.get("title") or annotation["url"], annotation["url"]))
+                answer = "\n".join(texts) or payload.get("output_text", "")
+                return _append_sources(answer, sources), model
             response = await client.post(
                 "https://api.openai.com/v1/chat/completions",
                 headers={"Authorization": "Bearer " + key},
@@ -192,33 +213,70 @@ async def provider_call(name: str, prompt: str):
             )
             response.raise_for_status()
             return response.json()["choices"][0]["message"]["content"], model
+
         if name == "anthropic":
+            tools = ([{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}]
+                     if research else [])
             response = await client.post(
                 "https://api.anthropic.com/v1/messages",
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
                 json={"model": model, "max_tokens": TASK_MAX_OUTPUT_TOKENS,
-                      "system": SPECIALIST_SYSTEM, "messages": [{"role": "user", "content": prompt}]},
+                      "system": SPECIALIST_SYSTEM, "messages": [{"role": "user", "content": prompt}],
+                      **({"tools": tools} if tools else {})},
             )
             response.raise_for_status()
-            return "\n".join(part.get("text", "") for part in response.json().get("content", [])), model
+            payload = response.json()
+            texts, sources = [], []
+            for part in payload.get("content", []):
+                if part.get("type") == "text":
+                    texts.append(part.get("text", ""))
+                    for citation in part.get("citations", []):
+                        if citation.get("url"):
+                            sources.append((citation.get("title") or citation["url"], citation["url"]))
+            return _append_sources("\n".join(texts), sources), model
+
+        gemini_tools = [{"google_search": {}}] if research else []
         response = await client.post(
             "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent",
             headers={"x-goog-api-key": key},
             json={"systemInstruction": {"parts": [{"text": SPECIALIST_SYSTEM}]},
                   "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                  "generationConfig": {"maxOutputTokens": TASK_MAX_OUTPUT_TOKENS}},
+                  "generationConfig": {"maxOutputTokens": TASK_MAX_OUTPUT_TOKENS},
+                  **({"tools": gemini_tools} if gemini_tools else {})},
         )
         response.raise_for_status()
-        return "\n".join(part.get("text", "") for part in response.json()["candidates"][0]["content"]["parts"]), model
+        payload = response.json()
+        candidate = payload["candidates"][0]
+        answer = "\n".join(part.get("text", "") for part in candidate["content"]["parts"])
+        sources = []
+        for chunk in candidate.get("groundingMetadata", {}).get("groundingChunks", []):
+            web_source = chunk.get("web", {})
+            if web_source.get("uri"):
+                sources.append((web_source.get("title") or web_source["uri"], web_source["uri"]))
+        return _append_sources(answer, sources), model
 
 
-async def _execute_task(task_id: str, owner: str, prompt: str, providers: list[str]):
+def _append_sources(answer: str, sources: list[tuple[str, str]]) -> str:
+    unique = []
+    seen = set()
+    for title, url in sources:
+        if url not in seen:
+            seen.add(url)
+            unique.append((title, url))
+    if unique:
+        answer = (answer or "").rstrip() + "\n\n### Sources\n" + "\n".join(
+            "- [" + title.replace("[", "(").replace("]", ")") + "](" + url + ")" for title, url in unique[:12]
+        )
+    return answer or "The provider returned an empty response."
+
+
+async def _execute_task(task_id: str, owner: str, prompt: str, kind: str, providers: list[str]):
     failures = []
     responses = []
     if len(providers) > 1:
         async def call_one(provider):
             try:
-                result, model = await provider_call(provider, prompt)
+                result, model = await provider_call(provider, prompt, kind)
                 return {"provider": provider, "model": model, "text": result}, None
             except Exception as exc:
                 detail = type(exc).__name__
@@ -232,7 +290,7 @@ async def _execute_task(task_id: str, owner: str, prompt: str, providers: list[s
         failures = [item[1] for item in outcomes if item[1]]
     else:
         try:
-            result, model = await provider_call(providers[0], prompt)
+            result, model = await provider_call(providers[0], prompt, kind)
             responses = [{"provider": providers[0], "model": model, "text": result}]
         except Exception as exc:
             detail = type(exc).__name__
@@ -293,7 +351,7 @@ async def _worker_loop():
                             ), {"error":"No provider API key is currently configured.", "now":time.time(), "id":row["id"]})
                             await _event(conn,row["id"],row["owner"],"provider_unconfigured","No provider keys configured")
                         continue
-                await _execute_task(row["id"], row["owner"], row["prompt"], providers)
+                await _execute_task(row["id"], row["owner"], row["prompt"], row["kind"], providers)
                 continue
             try:
                 await asyncio.wait_for(_worker_wake.wait(), timeout=3.0)
