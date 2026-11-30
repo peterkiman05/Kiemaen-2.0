@@ -55,13 +55,15 @@ async def lifespan(app):
 
 import os
 import difflib
+import re
+import logging
 from fastapi import FastAPI, Form, File, UploadFile, Cookie, Response, Request, Depends, HTTPException, Header
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from dotenv import load_dotenv
 
 from core.brain import ask_kiemaen
-from core.delegation import router as delegation_router
+from core.delegation import (router as delegation_router, submit_task, get_owned_task, verify_owned_task)
 from core.memory_store import (
     init_memory_store, close_memory_store, memory_store_status,
     memory_store_configured, clear_conversation_history,
@@ -235,48 +237,49 @@ async def me(session_token: str = Cookie(default=None)):
 
 @app.get("/capabilities")
 async def capabilities():
-    active_capabilities = [
-        "Quick and Deep response modes with automatic mode selection",
-        "Text conversation through the Groq chat API",
-        "JPEG, PNG and WebP image input with bounded upload size",
-        "PDF, DOCX and UTF-8 text document extraction with upload limits",
-        "Email verification and login codes",
-        "Argon2id password hashing",
-        "Browser sessions with hashed token storage",
-        "User-scoped task commands: TASK:, SHOW_TASKS and DONE_TASK",
-        "Admin-gated evolution authorization; no autonomous code changes",
-        "Paired Android command channel: direct alarm creation and opening installed apps, with revocable scoped tokens and expiring one-time command delivery"
+    """Expose an honest, runtime-aware feature and limitation inventory."""
+    configured_memory_db = memory_store_configured()
+    providers = [
+        name for name, env_name in (
+            ("openai", "OPENAI_API_KEY"),
+            ("gemini", "GEMINI_API_KEY"),
+            ("anthropic", "ANTHROPIC_API_KEY"),
+        ) if os.getenv(env_name)
     ]
-    if memory_store_status() == "connected":
-        active_capabilities.append("Per-account rolling conversation history in the configured PostgreSQL database")
-
-    not_yet_integrated = [
-        "Aiven/PostgreSQL-backed browser accounts and tasks",
-        "Web research with source citations",
-        "A real OS-isolated code execution sandbox",
-        "Multi-provider AI routing",
-        "Arbitrary Android device actions (intentionally unsupported; only alarms and installed-app launching are allowed)",
-        "Automated outcome-based learning"
-    ]
-    if memory_store_status() != "connected":
-        not_yet_integrated.append("Persistent per-account conversational memory (memory database not connected)")
-
     return {
         "status": "ok",
-        "runtime_entrypoint": "app.main:app -> main.app",
-        "ai_provider": "Groq",
-        "active_capabilities": active_capabilities,
-        "not_yet_integrated": not_yet_integrated,
+        "runtime_entrypoint": "main:app",
+        "primary_chat_provider": "Groq",
+        "delegation_providers_configured": providers,
+        "active_capabilities": [
+            "Quick/deep chat through Groq",
+            "Validated image/document input",
+            "Email OTP account and browser-session authentication",
+            "Password hashing and server-side sessions",
+            "Per-account conversation history when DATABASE_URL is connected",
+            "Paired Android alarm and app-opening command channel",
+            "OpenAI/Gemini/Anthropic API text delegation",
+            "Parallel provider consultation and user-attested verification",
+            "Chat commands: DELEGATE:, AI_TASK_STATUS:, VERIFY_AI_TASK:",
+        ],
+        "not_yet_integrated": [
+            "Provider APIs alone do not execute browser, GitHub, deployment or phone actions; separately authorized tool adapters are required",
+            "Durable distributed worker/queue and guaranteed recovery across Render restarts",
+            "Task persistence across deploys while using ephemeral SQLite fallback",
+            "Independent evidence collection or machine-verified completion",
+            "MCP/A2A tool catalog, scoped connector permissions and approval UI",
+            "OS-isolated code sandbox and autonomous software delivery",
+            "PostgreSQL migration for browser accounts, sessions and planner tasks (still legacy SQLite)",
+            "Outcome-based autonomous learning/evaluation",
+        ],
         "database_status": {
             "conversation_memory": memory_store_status(),
-            "browser_accounts_tasks_sessions": "SQLite kiemaen.db (unchanged)",
-            "separate_api_auth": "SQLite auth.db (unchanged)",
-            "configured_aiven_database_url_used_by_active_app": (
-                memory_store_configured() and memory_store_status() == "connected"
-            )
-        }
+            "conversation_database_configured": configured_memory_db,
+            "accounts_sessions_planner": "legacy SQLite",
+            "delegated_task_storage": "SQLite at KIEMAEN_TASK_DB or /tmp/kiemaen2_tasks.sqlite3 (ephemeral unless externally mounted)",
+            "task_worker": "in-process FastAPI background execution",
+        },
     }
-
 
 # ==========================================
 # 3A. PAIRED ANDROID DEVICE FOUNDATION
@@ -411,6 +414,61 @@ async def chat(
     try:
         stripped_cmd = text.strip()
 
+        # External AI delegation is explicit; provider output is not proof of
+        # external execution.
+        if stripped_cmd.upper().startswith("DELEGATE"):
+            if not user["id"]:
+                return {"status":"error","response":"Sign in first to create and track delegated tasks.","category":"delegation"}
+            match = re.match(r"(?is)^DELEGATE\s*(?:\[([^\]]+)\])?\s*:\s*(.+)$", stripped_cmd)
+            if not match:
+                return {"status":"ok","response":"Use: DELEGATE: <task> or DELEGATE [openai,gemini]: <task>","category":"delegation"}
+            selected = [x.strip().lower() for x in match.group(1).split(",")] if match.group(1) else None
+            task_prompt = match.group(2).strip()
+            if len(task_prompt) < 3:
+                return {"status":"error","response":"Please include the task after DELEGATE:.","category":"delegation"}
+            queued = submit_task(user["username"],task_prompt,"general",selected)
+            names = ", ".join(queued["providers_requested"])
+            return {"status":"ok","response":(
+                "**Delegation queued**\n\nTask ID: "+queued["task_id"]+"\nProviders: "+names+
+                "\nStatus: queued\n\nCheck progress by sending: AI_TASK_STATUS: "+queued["task_id"]+
+                "\nAfter independently checking the deliverable, attest with: VERIFY_AI_TASK: "+
+                queued["task_id"]+" | what you checked\n\n"
+                "Provider APIs return AI work/recommendations; they do not by themselves execute browser, GitHub, deployment or phone actions."
+            ),"category":"delegation","task_id":queued["task_id"],"task_status":"queued"}
+
+        if stripped_cmd.upper().startswith("AI_TASK_STATUS:"):
+            if not user["id"]:
+                return {"status":"error","response":"Sign in to view delegated tasks.","category":"delegation"}
+            task_id = stripped_cmd.split(":",1)[1].strip()
+            task = get_owned_task(user["username"],task_id)
+            if not task:
+                return {"status":"error","response":"Task not found in your account. Ephemeral task history may have been lost after a restart.","category":"delegation"}
+            result_text = task.get("result") or "No provider result yet."
+            try:
+                parsed = json.loads(result_text)
+                if parsed.get("mode") == "parallel_consult":
+                    result_text = "\n\n".join("### "+r.get("provider","provider")+" ("+r.get("model","model")+")\n"+r.get("text","") for r in parsed.get("responses",[]))
+                else:
+                    result_text = "**"+parsed.get("model","Provider result")+"**\n\n"+parsed.get("text","")
+            except (ValueError,TypeError):
+                pass
+            response_text = "**Task status:** "+task["status"]+"\n\n"+result_text
+            if task.get("error"): response_text += "\n\nProvider issues: "+task["error"]
+            if task.get("evidence"): response_text += "\n\nUser verification evidence: "+task["evidence"]
+            return {"status":"ok","response":response_text,"category":"delegation","task_id":task_id,"task_status":task["status"]}
+
+        if stripped_cmd.upper().startswith("VERIFY_AI_TASK:"):
+            if not user["id"]:
+                return {"status":"error","response":"Sign in to verify a delegated task.","category":"delegation"}
+            body = stripped_cmd.split(":",1)[1].strip()
+            task_id,sep,evidence = body.partition("|")
+            if not sep or len(evidence.strip()) < 8:
+                return {"status":"ok","response":"Use: VERIFY_AI_TASK: <task-id> | describe the evidence you personally checked (at least 8 characters).","category":"delegation"}
+            verified,error = verify_owned_task(user["username"],task_id.strip(),evidence.strip())
+            if error=="not_found": return {"status":"error","response":"Task not found in your account.","category":"delegation"}
+            if error=="not_ready": return {"status":"error","response":"This task has no completed provider response to verify yet.","category":"delegation"}
+            return {"status":"ok","response":"Task marked verified by your attestation. KIEMAEN has not independently validated the external action.","category":"delegation","task_id":task_id.strip(),"task_status":"verified_by_user"}
+
         if stripped_cmd.upper().startswith("AUTHORIZE_EVOLUTION"):
             if not is_admin:
                 return {"status": "ok", "response": "⛔ **Access Denied**: Auto-evolution features are restricted to administrators.", "category": "meta"}
@@ -470,8 +528,9 @@ async def chat(
         reply, category = await ask_kiemaen(text, image_bytes, doc_text=doc_text, user_key=user_key, is_admin=is_admin, user_id=user["id"], mode=mode, image_mime=image_mime, voice_mode=(client == "android_voice"))
         return {"status": "ok", "response": reply, "category": category}
 
-    except Exception as e:
-        return JSONResponse(status_code=200, content={"status": "error", "message": f"[ERROR] {str(e)}"})
+    except Exception:
+        logging.exception("Kiemaen chat request failed")
+        return JSONResponse(status_code=500, content={"status": "error", "message": "The request failed safely. Check service logs or retry; internal details are not exposed."})
 
 if __name__ == "__main__":
     import uvicorn
