@@ -10,7 +10,7 @@ An independent KIEMAEN replica and early multi-provider orchestration runtime. T
 ## Current functionality
 - Existing Kiemaen chat, account/session, validated image/document inputs and Android companion foundation.
 - Groq-backed primary chat.
-- OpenAI, Gemini and Anthropic **API** task consultation, including parallel responses.
+- OpenAI, Gemini and Anthropic **API** task consultation; research tasks can use native grounded search/citations; parallel consultation is explicit and cost-aware.
 - Chat task commands: `DELEGATE:`, `AI_TASK_STATUS:`, `VERIFY_AI_TASK:`.
 
 ## Important limitations
