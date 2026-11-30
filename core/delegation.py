@@ -40,7 +40,7 @@ async def provider_call(name,prompt):
         if name=="anthropic":
             r=await client.post("https://api.anthropic.com/v1/messages",headers={"x-api-key":key,"anthropic-version":"2023-06-01"},json={"model":model,"max_tokens":4096,"messages":[{"role":"user","content":prompt}]})
             r.raise_for_status(); return "\n".join(x.get("text","") for x in r.json().get("content",[])),model
-        r=await client.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent?key="+key,json={"contents":[{"parts":[{"text":prompt}]}]})
+        r=await client.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",headers={"x-goog-api-key":key},json={"contents":[{"parts":[{"text":prompt}]}]})
         r.raise_for_status(); return "\n".join(x.get("text","") for x in r.json()["candidates"][0]["content"]["parts"]),model
 
 def choose(requested,kind):
@@ -64,7 +64,12 @@ async def run_task(task_id,providers):
             try:
                 result,model=await provider_call(p,row["prompt"])
                 c.execute("UPDATE delegated_tasks SET provider=?,status='awaiting_verification',result=?,error=NULL,updated=? WHERE id=?",(p,json.dumps({"model":model,"text":result}),time.time(),task_id));c.commit();return
-            except Exception as e: failures.append(p+":"+str(e)[:350])
+            except Exception as e:
+                # Do not persist provider request URLs or headers: they may contain secrets.
+                msg=type(e).__name__
+                if isinstance(e,httpx.HTTPStatusError): msg += " HTTP "+str(e.response.status_code)+": "+e.response.text[:220]
+                elif isinstance(e,(httpx.TimeoutException,httpx.NetworkError)): msg += " network/timeout failure"
+                failures.append(p+":"+msg)
         c.execute("UPDATE delegated_tasks SET status='failed',error=?,updated=? WHERE id=?",(json.dumps(failures),time.time(),task_id));c.commit()
     finally: c.close()
 
