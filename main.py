@@ -61,6 +61,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dotenv import load_dotenv
 
 from core.brain import ask_kiemaen
+from core.delegation import router as delegation_router
 from core.memory_store import (
     init_memory_store, close_memory_store, memory_store_status,
     memory_store_configured, clear_conversation_history,
@@ -106,6 +107,7 @@ load_dotenv()
 # ==========================================
 app = FastAPI(lifespan=lifespan)
 app.middleware("http")(firewall_middleware)
+app.include_router(delegation_router, prefix="/api/delegation", tags=["multi-provider delegation"])
 
 # ==========================================
 # 2. PRODUCTION AUTHENTICATION ENDPOINTS

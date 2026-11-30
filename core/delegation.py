@@ -1,0 +1,109 @@
+"""Independent multi-provider delegation and task verification for KIEMAEN 2.0."""
+import asyncio, json, os, sqlite3, time, uuid
+from typing import Optional
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
+from core.auth import get_current_user
+
+router = APIRouter()
+DB = os.getenv("KIEMAEN_TASK_DB", "/tmp/kiemaen2_tasks.sqlite3")
+PROVIDER_KEY = {"openai":"OPENAI_API_KEY", "gemini":"GEMINI_API_KEY", "anthropic":"ANTHROPIC_API_KEY"}
+MODEL_ENV = {"openai":"KIEMAEN_OPENAI_MODEL", "gemini":"KIEMAEN_GEMINI_MODEL", "anthropic":"KIEMAEN_ANTHROPIC_MODEL"}
+DEFAULT_MODELS = {"openai":"gpt-4.1-mini", "gemini":"gemini-2.5-flash", "anthropic":"claude-3-7-sonnet-latest"}
+
+def db():
+    c=sqlite3.connect(DB, timeout=15); c.row_factory=sqlite3.Row
+    c.execute("""CREATE TABLE IF NOT EXISTS delegated_tasks(
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, prompt TEXT NOT NULL, kind TEXT NOT NULL,
+      provider TEXT, status TEXT NOT NULL, result TEXT, error TEXT, evidence TEXT,
+      created REAL NOT NULL, updated REAL NOT NULL)""")
+    return c
+
+def public(row):
+    d=dict(row); d["created_at"]=d.pop("created"); d["updated_at"]=d.pop("updated")
+    d.pop("owner",None); return d
+
+class TaskIn(BaseModel):
+    prompt: str = Field(min_length=3,max_length=30000)
+    task_type: str = Field(default="general",max_length=40)
+    provider: Optional[str] = None
+
+async def provider_call(name,prompt):
+    key=os.getenv(PROVIDER_KEY[name],"")
+    if not key: raise RuntimeError(name+" provider key is not configured")
+    model=os.getenv(MODEL_ENV[name],DEFAULT_MODELS[name])
+    async with httpx.AsyncClient(timeout=90) as client:
+        if name=="openai":
+            r=await client.post("https://api.openai.com/v1/chat/completions",headers={"Authorization":"Bearer "+key},json={"model":model,"messages":[{"role":"system","content":"You are an external work specialist for KIEMAEN 2.0. Return concrete deliverables, assumptions, and what remains unverified. Never claim a tool action was executed unless evidence is supplied."},{"role":"user","content":prompt}]})
+            r.raise_for_status(); return r.json()["choices"][0]["message"]["content"],model
+        if name=="anthropic":
+            r=await client.post("https://api.anthropic.com/v1/messages",headers={"x-api-key":key,"anthropic-version":"2023-06-01"},json={"model":model,"max_tokens":4096,"messages":[{"role":"user","content":prompt}]})
+            r.raise_for_status(); return "\n".join(x.get("text","") for x in r.json().get("content",[])),model
+        r=await client.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent?key="+key,json={"contents":[{"parts":[{"text":prompt}]}]})
+        r.raise_for_status(); return "\n".join(x.get("text","") for x in r.json()["candidates"][0]["content"]["parts"]),model
+
+def choose(requested,kind):
+    configured=[p for p in ("openai","gemini","anthropic") if os.getenv(PROVIDER_KEY[p])]
+    if requested:
+        if requested not in PROVIDER_KEY: raise HTTPException(400,"provider must be openai, gemini, or anthropic")
+        if requested not in configured: raise HTTPException(409,"That provider key is not configured in Render Environment")
+        return [requested]+[p for p in configured if p!=requested]
+    if not configured: raise HTTPException(503,"No external AI provider keys configured. Add provider keys in Render Environment.")
+    # Route specialist work to a different provider where possible; fallback is key-based.
+    preferred={"research":"anthropic","coding":"openai","analysis":"gemini"}.get(kind,"openai")
+    return ([preferred] if preferred in configured else [])+[p for p in configured if p!=preferred]
+
+async def run_task(task_id,providers):
+    c=db()
+    try:
+        c.execute("UPDATE delegated_tasks SET status='running',updated=? WHERE id=?",(time.time(),task_id));c.commit()
+        row=c.execute("SELECT prompt FROM delegated_tasks WHERE id=?",(task_id,)).fetchone()
+        failures=[]
+        for p in providers:
+            try:
+                result,model=await provider_call(p,row["prompt"])
+                c.execute("UPDATE delegated_tasks SET provider=?,status='awaiting_verification',result=?,error=NULL,updated=? WHERE id=?",(p,json.dumps({"model":model,"text":result}),time.time(),task_id));c.commit();return
+            except Exception as e: failures.append(p+":"+str(e)[:350])
+        c.execute("UPDATE delegated_tasks SET status='failed',error=?,updated=? WHERE id=?",(json.dumps(failures),time.time(),task_id));c.commit()
+    finally: c.close()
+
+@router.post("/tasks",status_code=202)
+async def create_task(body:TaskIn,background:BackgroundTasks,user=Depends(get_current_user)):
+    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""))
+    if not owner: raise HTTPException(401,"Authenticated user identity unavailable")
+    providers=choose(body.provider,body.task_type.lower())
+    tid=str(uuid.uuid4());now=time.time();c=db()
+    c.execute("INSERT INTO delegated_tasks(id,owner,prompt,kind,status,created,updated) VALUES(?,?,?,?,?,?,?)",(tid,owner,body.prompt,body.task_type,"queued",now,now));c.commit();c.close()
+    background.add_task(run_task,tid,providers)
+    return {"task_id":tid,"status":"queued","status_url":"/api/delegation/tasks/"+tid,"verification_required":True}
+
+@router.get("/tasks")
+async def list_tasks(user=Depends(get_current_user)):
+    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""));c=db()
+    rows=c.execute("SELECT * FROM delegated_tasks WHERE owner=? ORDER BY created DESC LIMIT 50",(owner,)).fetchall();c.close()
+    return {"tasks":[public(x) for x in rows]}
+
+@router.get("/tasks/{task_id}")
+async def get_task(task_id:str,user=Depends(get_current_user)):
+    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""));c=db()
+    row=c.execute("SELECT * FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone();c.close()
+    if not row: raise HTTPException(404,"Task not found")
+    return public(row)
+
+class VerifyIn(BaseModel):
+    evidence: str = Field(min_length=8,max_length=8000)
+
+@router.post("/tasks/{task_id}/verify")
+async def verify_task(task_id:str,body:VerifyIn,user=Depends(get_current_user)):
+    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""));c=db()
+    row=c.execute("SELECT status FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone()
+    if not row: c.close();raise HTTPException(404,"Task not found")
+    if row["status"]!="awaiting_verification": c.close();raise HTTPException(409,"Task has no provider result awaiting verification")
+    c.execute("UPDATE delegated_tasks SET status='verified_by_user',evidence=?,updated=? WHERE id=?",(body.evidence,time.time(),task_id));c.commit()
+    out=c.execute("SELECT * FROM delegated_tasks WHERE id=?",(task_id,)).fetchone();c.close()
+    return public(out)
+
+@router.get("/status")
+async def delegation_status(user=Depends(get_current_user)):
+    return {"delegation":"enabled","configured_providers":[p for p in PROVIDER_KEY if os.getenv(PROVIDER_KEY[p])],"completion_gate":"provider output is not proof of external execution; user evidence is required"}
