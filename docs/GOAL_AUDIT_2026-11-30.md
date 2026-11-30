@@ -1,0 +1,58 @@
+# KIEMAEN 2.0 goal-alignment audit — 2026-11-30
+
+## User's goal
+A command-first personal AI mainframe that accepts an objective, chooses capable specialist AI/tool systems, performs the work, reports progress, and returns independently checkable evidence. Keep original KIEMAEN separate. Keep costs controlled and make consequential actions approval-gated.
+
+## Audit scope and evidence
+Reviewed the live GitHub `main` tree (54 tracked files), key application/auth/provider modules, frontend request flow, Render service configuration and deployment history. The latest reviewed app deployment had reached Render's `live` state and app logs showed startup complete and HTTP 200 for the root page. This verifies startup/root availability, not every feature or a real provider task. External API calls, mobile build/install, authenticated user flows and recovery tests were not executed in this audit.
+
+## Findings against the goal
+
+| Goal/control | Observed implementation | Status |
+|---|---|---|
+| Independent path | Separate `Kiemaen-2.0` repo and Render service, branch `main` | In place; original not modified |
+| Main chat | Groq API; quick/deep routing | Works by design; fallback provider APIs are not integrated into normal chat model routing |
+| Multi-AI delegation | OpenAI/Gemini/Anthropic API calls; parallel consultation | Implemented at API layer; no provider consumer-app/browser action access |
+| Use from chat | Previously no task command wired to the chat route | Added explicit `DELEGATE:` command and task status/attestation commands |
+| Auth | Browser UI uses legacy `session_token`; delegation previously only expected `session_jwt` | Fixed delegation to accept both authenticated cookie paths |
+| Task completion truth | User evidence attestation | Safe but self-reported; not independent tool evidence |
+| Queue durability | SQLite under `/tmp`, FastAPI in-process background work | Critical gap; restart/deploy may lose task history or interrupt execution |
+| Persistent DB | `DATABASE_URL` is used for conversation memory; browser accounts/sessions/planner remain legacy SQLite | Partial; no task-queue migration yet |
+| Actual external execution | No complete MCP/REST action catalog or action receipts | Critical gap |
+| Tool safety | Some existing admin/device scoping, but no universal approval workflow around agent tool calls | Partial |
+| Verification/testing | Startup logs/root 200; no end-to-end provider or mobile acceptance suite | Insufficient evidence for production autonomy |
+| Replica completeness | Selected source mirror, not byte-for-byte parity; 54 tracked files | Not a complete exact replica |
+
+## Research: production pattern that best matches the goal
+
+Use a **durable parent workflow + specialist model/tool workers + policy/evidence boundary**, not a free-running model loop.
+
+1. **Orchestrator owns the task lifecycle.** Store task ID, owner, request, state, attempt, deadline, provider/model, costs, event sequence and output artifact references. Model responses are untrusted proposals; the orchestrator validates schemas and permissions.
+2. **Durable execution and recovery.** Persist queued/running/approval/waiting/completed states. Use idempotency keys, retries with bounded backoff, cancellation and recovery after process restarts. Temporal documents durable agent workflows that resume after crashes and human approval waits; for a no-new-paid-service path, first reuse an existing configured PostgreSQL database and implement a single-worker DB-backed queue before adopting a separate workflow product.
+3. **Tool interface rather than “AI API magic.”** Model APIs provide reasoning/generation. Real browser, repository, deployment and device work requires explicitly authorized connector/tool adapters. MCP is a suitable standard tool interface; do not grant a general-purpose model unrestricted credentials.
+4. **Risk-calibrated human approval.** Read-only research can be autonomous. Changes to files/repositories, deployments, sending messages, device actions and any financial/destructive operation should present a concrete action preview, exact target, scope and rollback/evidence, then pause for approval. Re-approval is required if the proposed action changes.
+5. **Evidence receipts.** Capture authoritative outputs: Git commit, CI result, deployment ID and health check, generated artifact hash/link, device command acknowledgement. Mark completion only when the tool result meets the task's acceptance criteria; the model cannot self-certify.
+6. **Observability and evals.** Record provider latency/errors, tool calls, approvals, retries, task budget, outcome and user correction. Add regression tests for auth isolation, prompt injection, partial provider failure, duplicate requests, rejected approvals and crash recovery.
+
+Primary references:
+- OpenAI Agents SDK approval/guardrail pattern: https://developers.openai.com/api/docs/guides/agents/guardrails-approvals
+- OpenAI Agents SDK tracing: https://openai.github.io/openai-agents-python/tracing/
+- Temporal durable AI workflows: https://docs.temporal.io/ai
+- Production agent boundary, validation and idempotency: https://docs.conductor-oss.org/devguide/ai/production-agent-architecture.html
+- Render filesystem persistence limits: https://render.com/docs/disks and https://render.com/docs/deploys
+- MCP overview/spec project: https://modelcontextprotocol.io/
+
+## Changes executed in this audit
+- Delegation auth now recognizes the browser's existing `session_token` as well as `session_jwt`, and task ownership remains server-derived.
+- Reusable task submit/read/attest helpers were added.
+- Chat now supports explicit `DELEGATE:`, `AI_TASK_STATUS:` and `VERIFY_AI_TASK:` commands.
+- `/capabilities` was rewritten to report configured provider names without exposing keys and to list the major limitations honestly.
+- Chat exception handling now logs server-side and returns a sanitized HTTP 500 instead of exposing raw internal exception text in a successful HTTP response.
+- Setup/README now document the user workflow, API billing separation and current durability boundary.
+
+## Next highest-value implementation (not yet complete)
+- Move delegated task/event state to the configured PostgreSQL database; add durable worker claim/lease/recovery and idempotency.
+- Build a typed connector/tool registry with least-privilege grants, approval pauses, audit events and external action receipts.
+- Add task UI with live progress, cancel/retry, artifacts and approval cards.
+- Test actual provider calls with configured keys without revealing them; run authenticated end-to-end, restart-recovery and Android companion acceptance tests.
+- Finish source-parity inventory and install/build test for Android. Do not claim exact replica until file/feature parity is reconciled.
