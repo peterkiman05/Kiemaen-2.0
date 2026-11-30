@@ -25,7 +25,7 @@ Current low-cost default model IDs are GPT-6 Luna, Gemini 3.5 Flash-Lite and Cla
 - `KIEMAEN_GEMINI_MODEL`
 - `KIEMAEN_ANTHROPIC_MODEL`
 
-Provider API usage can be billed separately from consumer chat subscriptions. Set provider billing/usage caps yourself. KIEMAEN does not create provider keys or enable paid billing.
+Research tasks use provider-native web search/grounding where supported and return source links: OpenAI Responses web_search, Gemini Google Search grounding, or Anthropic server-side web_search (bounded to two searches per Anthropic request). Search tools incur additional provider charges; OpenAI/Gemini/Anthropic usage is billed separately from consumer subscriptions. KIEMAEN does not create provider keys or enable paid billing. A per-account task limit (5/hour) and 4,096-token response cap are enforced.
 
 ## Verification semantics
 Provider output means only that a model generated a response. It does **not** prove the provider edited a repository, deployed code, operated a phone, or completed another external action. A task remains `awaiting_verification` until the signed-in user submits an evidence attestation. The attestation is user-reported, not machine-verified.
