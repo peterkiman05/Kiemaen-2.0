@@ -77,7 +77,7 @@ class AccountActivity : Activity() {
     }
 
     companion object {
-        const val BASE_URL = "https://kiemaen-ai.onrender.com"
+        const val BASE_URL = "https://kiemaen-2-0-2.onrender.com"
         private const val HOST = "kiemaen-ai.onrender.com"
     }
 }
