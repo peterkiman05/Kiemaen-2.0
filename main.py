@@ -262,8 +262,8 @@ async def capabilities():
             "Password hashing and server-side sessions",
             "Per-account conversation history when DATABASE_URL is connected",
             "Paired Android alarm and app-opening command channel",
-            "OpenAI/Gemini/Anthropic API text delegation",
-            "Parallel provider consultation and user-attested verification",
+            "OpenAI/Gemini/Anthropic API task delegation, with native grounded web search for research requests",
+            "Explicit parallel provider consultation, provider citation links, and user-attested task verification",
             "Chat commands: DELEGATE:, AI_TASK_STATUS:, VERIFY_AI_TASK:",
         ],
         "not_yet_integrated": [
