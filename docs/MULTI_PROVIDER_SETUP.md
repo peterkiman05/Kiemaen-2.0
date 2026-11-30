@@ -12,7 +12,7 @@ AI_TASK_STATUS: <task-id>
 VERIFY_AI_TASK: <task-id> | describe the evidence you personally checked
 ```
 
-If no providers are named, KIEMAEN selects from the configured API keys. The `[openai,gemini]` form requests parallel consultation; all selected keys must be configured. The browser's existing OTP/session cookie is accepted by the delegation endpoints. Tasks are scoped to the authenticated account.
+If no providers are named, KIEMAEN selects one specialist provider by task type (research → Anthropic, coding → OpenAI, analysis → Gemini; falls back to the first configured provider). This is deliberately one API call by default to control cost. The `[openai,gemini]` form requests parallel consultation; all selected keys must be configured and each provider call can incur separate charges. The browser's existing OTP/session cookie is accepted by the delegation endpoints. Tasks are scoped to the authenticated account. A server-side limit currently caps delegated tasks at five per account per hour.
 
 ## Provider API credentials
 Configure credentials in Render **Environment**, never in Git or chat:
@@ -20,7 +20,7 @@ Configure credentials in Render **Environment**, never in Git or chat:
 - `GEMINI_API_KEY`
 - `ANTHROPIC_API_KEY`
 
-Optional model overrides:
+Current low-cost default model IDs are GPT-6 Luna, Gemini 3.5 Flash-Lite and Claude Haiku 5.5. Model IDs are configurable and should be reviewed against provider deprecation notices. Each provider response is capped at 4,096 output tokens.\n\nOptional model overrides:
 - `KIEMAEN_OPENAI_MODEL`
 - `KIEMAEN_GEMINI_MODEL`
 - `KIEMAEN_ANTHROPIC_MODEL`
