@@ -691,7 +691,7 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_START = "ai.kiemaen.voice.START"
         const val ACTION_STOP = "ai.kiemaen.voice.STOP"
         const val ACTION_TEST_TTS = "ai.kiemaen.voice.TEST_TTS"
-        private const val BASE_URL = "https://kiemaen-ai.onrender.com"
+        private const val BASE_URL = "https://kiemaen-2-0-2.onrender.com"
         private const val SAMPLE_RATE = 16000
         private const val CHANNEL_ID = "kiemaen_voice"
         private const val NOTIFICATION_ID = 712
