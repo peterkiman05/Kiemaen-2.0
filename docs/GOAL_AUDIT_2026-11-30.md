@@ -45,10 +45,15 @@ Primary references:
 ## Changes executed in this audit
 - Delegation auth now recognizes the browser's existing `session_token` as well as `session_jwt`, and task ownership remains server-derived.
 - Reusable task submit/read/attest helpers were added.
-- Chat now supports explicit `DELEGATE:`, `AI_TASK_STATUS:` and `VERIFY_AI_TASK:` commands.
+- Chat now supports explicit `DELEGATE:`, `AI_TASK_STATUS:` and `VERIFY_AI_TASK:` commands; task type is classified to choose a specialist model provider.
+- Default delegation now makes one provider API call only; parallel fan-out is reserved for explicit provider lists, preventing accidental 2–3x API usage.
+- The Android account WebView and wake-word service were found pointing at the original Kiemaen host. Both now target the independent 2.0 Render URL; the independent sitemap was corrected too.
 - `/capabilities` was rewritten to report configured provider names without exposing keys and to list the major limitations honestly.
 - Chat exception handling now logs server-side and returns a sanitized HTTP 500 instead of exposing raw internal exception text in a successful HTTP response.
 - Setup/README now document the user workflow, API billing separation and current durability boundary.
+
+## Deployment caveat
+The source changes listed above are committed to GitHub main. Render deploys are triggered automatically; at the time this report was updated, the newest commits were still queued/building. Do not treat them as live until the matching Render deploy is `live` and its logs show startup complete. The Android URL correction also requires a fresh APK build and installation; the repository does not have a checked-in CI workflow or Gradle wrapper, and no APK build was verified.
 
 ## Next highest-value implementation (not yet complete)
 - Move delegated task/event state to the configured PostgreSQL database; add durable worker claim/lease/recovery and idempotency.
