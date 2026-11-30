@@ -100,6 +100,13 @@ async def init_delegation():
         async with TASK_ENGINE.begin() as conn:
             for statement in _task_schema():
                 await conn.execute(text(statement))
+            # Upgrade the original SQLite prototype table without dropping task history.
+            if TASK_ENGINE.url.get_backend_name() == "sqlite":
+                columns = (await conn.execute(text("PRAGMA table_info(kiemaen_delegated_tasks)"))).all()
+                if "attempts" not in {column[1] for column in columns}:
+                    await conn.execute(text("ALTER TABLE kiemaen_delegated_tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"))
+            else:
+                await conn.execute(text("ALTER TABLE kiemaen_delegated_tasks ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0"))
             # Provider calls are text-only/inference requests; re-queue work
             # interrupted by a web-process restart so it can resume.
             await conn.execute(text(
@@ -277,7 +284,15 @@ async def _worker_loop():
                     continue
                 providers = json.loads(row.get("provider") or "[]")
                 if not providers:
-                    providers = [p for p in ("openai", "gemini", "anthropic") if os.getenv(PROVIDER_KEY[p])]
+                    try:
+                        providers = choose(None, row["kind"])
+                    except HTTPException:
+                        async with TASK_ENGINE.begin() as conn:
+                            await conn.execute(text(
+                                "UPDATE kiemaen_delegated_tasks SET status='failed',error=:error,updated=:now WHERE id=:id"
+                            ), {"error":"No provider API key is currently configured.", "now":time.time(), "id":row["id"]})
+                            await _event(conn,row["id"],row["owner"],"provider_unconfigured","No provider keys configured")
+                        continue
                 await _execute_task(row["id"], row["owner"], row["prompt"], providers)
                 continue
             try:
