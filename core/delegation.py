@@ -24,7 +24,7 @@ ACTIVE_TASKS = set()  # retain chat-launched jobs until their coroutine finishes
 DB = os.getenv("KIEMAEN_TASK_DB", "/tmp/kiemaen2_tasks.sqlite3")
 PROVIDER_KEY = {"openai":"OPENAI_API_KEY", "gemini":"GEMINI_API_KEY", "anthropic":"ANTHROPIC_API_KEY"}
 MODEL_ENV = {"openai":"KIEMAEN_OPENAI_MODEL", "gemini":"KIEMAEN_GEMINI_MODEL", "anthropic":"KIEMAEN_ANTHROPIC_MODEL"}
-DEFAULT_MODELS = {"openai":"gpt-4.1-mini", "gemini":"gemini-2.5-flash", "anthropic":"claude-3-7-sonnet-latest"}
+DEFAULT_MODELS = {"openai":"gpt-6-luna", "gemini":"gemini-3.5-flash-lite", "anthropic":"claude-haiku-5-5"}
 
 def db():
     c=sqlite3.connect(DB, timeout=15); c.row_factory=sqlite3.Row
