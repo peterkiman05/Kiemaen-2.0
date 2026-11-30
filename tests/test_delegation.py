@@ -69,3 +69,45 @@ def test_task_schema_initializes_and_worker_shuts_down(monkeypatch):
         await delegation.shutdown_delegation()
 
     asyncio.run(run())
+
+
+def test_queue_runs_provider_result_and_records_user_attestation(monkeypatch):
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        monkeypatch.setattr(delegation, "TASK_ENGINE", engine)
+        monkeypatch.setattr(delegation, "_task_ready", False)
+        monkeypatch.setattr(delegation, "_task_worker", None)
+        monkeypatch.setattr(delegation, "_worker_stop", asyncio.Event())
+        monkeypatch.setattr(delegation, "_worker_wake", asyncio.Event())
+        monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
+
+        async def fake_provider(provider, prompt, kind):
+            assert provider == "openai"
+            assert "acceptance" in prompt
+            return "Mocked deliverable; not a real external action.", "test-model"
+
+        monkeypatch.setattr(delegation, "provider_call", fake_provider)
+        await delegation.init_delegation()
+        queued = await delegation.submit_task("account-a", "acceptance test task", "general", "openai")
+
+        task = None
+        for _ in range(80):
+            await asyncio.sleep(0.025)
+            task = await delegation.get_owned_task("account-a", queued["task_id"])
+            if task and task["status"] == "awaiting_verification":
+                break
+
+        assert task is not None
+        assert task["status"] == "awaiting_verification"
+        assert task["result"]
+        assert await delegation.get_owned_task("account-b", queued["task_id"]) is None
+
+        verified, error = await delegation.verify_owned_task(
+            "account-a", queued["task_id"], "Reviewed the mocked provider result and its limitations."
+        )
+        assert error is None
+        assert verified["status"] == "verified_by_user"
+        assert any(event["event"] == "user_attested" for event in verified["events"])
+        await delegation.shutdown_delegation()
+
+    asyncio.run(run())
