@@ -2,7 +2,7 @@
 
 The Android launcher icon, splash screen and home screen use the Kiemaen five-leaf clover mark and dark navy/blue brand palette.
 
-A native Android companion for the Kiemaen AI service.
+A native Android companion for the independent KIEMAEN 2.0 service (`https://kiemaen-2-0-2.onrender.com`). The account WebView and voice service are configured to use this 2.0 host, not the original Kiemaen deployment.
 
 ## Current capabilities
 
@@ -34,12 +34,9 @@ Existing devices paired before command tokens were introduced must be paired aga
 
 ## Build outputs
 
-The GitHub Actions workflow builds:
+No checked-in GitHub Actions workflow currently produces release artifacts. Build locally with the commands below or add a verified CI workflow. The repository does not currently contain a Gradle wrapper, so use an installed Gradle distribution. No APK/AAB build has been confirmed by this audit.
 
-- **Debug APK** for direct sideload testing.
-- **Android App Bundle (AAB)** as a Google Play packaging preview.
-
-The AAB is not yet release-signed with a Play upload key and is not published to Google Play. Store signing, listing, policy declarations and review are separate steps. No signing key or store credential is committed to this repository.
+A release AAB must be signed with a Play upload key before publishing. No signing key or store credential is committed to this repository.
 
 ## First-time phone setup
 
