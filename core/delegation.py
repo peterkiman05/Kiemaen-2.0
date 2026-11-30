@@ -20,6 +20,7 @@ def authenticated_user(request: Request):
     return get_current_user(request=request, session_jwt=request.cookies.get("session_jwt"))
 
 router = APIRouter()
+ACTIVE_TASKS = set()  # retain chat-launched jobs until their coroutine finishes
 DB = os.getenv("KIEMAEN_TASK_DB", "/tmp/kiemaen2_tasks.sqlite3")
 PROVIDER_KEY = {"openai":"OPENAI_API_KEY", "gemini":"GEMINI_API_KEY", "anthropic":"ANTHROPIC_API_KEY"}
 MODEL_ENV = {"openai":"KIEMAEN_OPENAI_MODEL", "gemini":"KIEMAEN_GEMINI_MODEL", "anthropic":"KIEMAEN_ANTHROPIC_MODEL"}
@@ -68,11 +69,13 @@ def choose(requested,kind):
     if requested:
         if requested not in PROVIDER_KEY: raise HTTPException(400,"provider must be openai, gemini, or anthropic")
         if requested not in configured: raise HTTPException(409,"That provider key is not configured in Render Environment")
-        return [requested]+[p for p in configured if p!=requested]
+        return [requested]
     if not configured: raise HTTPException(503,"No external AI provider keys configured. Add provider keys in Render Environment.")
     # Route specialist work to a different provider where possible; fallback is key-based.
     preferred={"research":"anthropic","coding":"openai","analysis":"gemini"}.get(kind,"openai")
-    return ([preferred] if preferred in configured else [])+[p for p in configured if p!=preferred]
+    # Cost-safe default: one specialist call per task. Multi-provider fan-out
+    # happens only when the user explicitly supplies the providers list.
+    return [preferred] if preferred in configured else [configured[0]]
 
 async def run_task(task_id,providers):
     c=db()
@@ -119,7 +122,9 @@ def submit_task(owner: str, prompt: str, task_type: str, requested_provider, bac
     if background is not None:
         background.add_task(run_task,tid,providers)
     else:
-        asyncio.create_task(run_task(tid,providers))
+        job=asyncio.create_task(run_task(tid,providers))
+        ACTIVE_TASKS.add(job)
+        job.add_done_callback(ACTIVE_TASKS.discard)
     return {"task_id":tid,"status":"queued","status_url":"/api/delegation/tasks/"+tid,
             "verification_required":True,"providers_requested":providers}
 
