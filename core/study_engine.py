@@ -64,7 +64,7 @@ class StudyEngine:
             return {
                 "module": "Geotechnical Engineering",
                 "proven_theory": "Terzaghi's 1D Consolidation Theory & Mohr-Coulomb Shear Failure Criterion",
-                "core_strategy": "Effective Stress Principle ($\sigma' = \sigma - u$) & Orthogonal Flow Net Sketching",
+                "core_strategy": r"Effective Stress Principle ($\sigma' = \sigma - u$) & Orthogonal Flow Net Sketching",
                 "steps": [
                     "Step 1: Separate total vertical stress vectors from pore water pressure ($u$) fluctuations in multi-layered clay and sand profiles.",
                     "Step 2: Construct orthogonal seepage flow nets obeying Laplace's equation to evaluate uplift pressures and piping risks.",
