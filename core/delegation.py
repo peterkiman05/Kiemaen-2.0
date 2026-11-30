@@ -1,6 +1,6 @@
 """Independent multi-provider delegation and task verification for KIEMAEN 2.0."""
 import asyncio, json, os, sqlite3, time, uuid
-from typing import Optional
+from typing import Optional, List
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -28,6 +28,7 @@ class TaskIn(BaseModel):
     prompt: str = Field(min_length=3,max_length=30000)
     task_type: str = Field(default="general",max_length=40)
     provider: Optional[str] = None
+    providers: Optional[List[str]] = Field(default=None, max_length=3)
 
 async def provider_call(name,prompt):
     key=os.getenv(PROVIDER_KEY[name],"")
@@ -45,6 +46,12 @@ async def provider_call(name,prompt):
 
 def choose(requested,kind):
     configured=[p for p in ("openai","gemini","anthropic") if os.getenv(PROVIDER_KEY[p])]
+    if isinstance(requested,list):
+        if not requested or len(set(requested)) != len(requested) or any(p not in PROVIDER_KEY for p in requested):
+            raise HTTPException(400,"providers must be a unique list of openai, gemini, and/or anthropic")
+        missing=[p for p in requested if p not in configured]
+        if missing: raise HTTPException(409,"Provider key not configured: "+", ".join(missing))
+        return requested
     if requested:
         if requested not in PROVIDER_KEY: raise HTTPException(400,"provider must be openai, gemini, or anthropic")
         if requested not in configured: raise HTTPException(409,"That provider key is not configured in Render Environment")
@@ -60,16 +67,32 @@ async def run_task(task_id,providers):
         c.execute("UPDATE delegated_tasks SET status='running',updated=? WHERE id=?",(time.time(),task_id));c.commit()
         row=c.execute("SELECT prompt FROM delegated_tasks WHERE id=?",(task_id,)).fetchone()
         failures=[]
-        for p in providers:
-            try:
-                result,model=await provider_call(p,row["prompt"])
-                c.execute("UPDATE delegated_tasks SET provider=?,status='awaiting_verification',result=?,error=NULL,updated=? WHERE id=?",(p,json.dumps({"model":model,"text":result}),time.time(),task_id));c.commit();return
-            except Exception as e:
-                # Do not persist provider request URLs or headers: they may contain secrets.
-                msg=type(e).__name__
-                if isinstance(e,httpx.HTTPStatusError): msg += " HTTP "+str(e.response.status_code)+": "+e.response.text[:220]
-                elif isinstance(e,(httpx.TimeoutException,httpx.NetworkError)): msg += " network/timeout failure"
-                failures.append(p+":"+msg)
+        if len(providers)>1:
+            async def one(p):
+                try:
+                    result,model=await provider_call(p,row["prompt"])
+                    return {"provider":p,"model":model,"text":result},None
+                except Exception as e:
+                    msg=type(e).__name__
+                    if isinstance(e,httpx.HTTPStatusError): msg += " HTTP "+str(e.response.status_code)+": "+e.response.text[:220]
+                    elif isinstance(e,(httpx.TimeoutException,httpx.NetworkError)): msg += " network/timeout failure"
+                    return None,p+":"+msg
+            outcomes=await asyncio.gather(*(one(p) for p in providers))
+            responses=[x[0] for x in outcomes if x[0]]
+            failures=[x[1] for x in outcomes if x[1]]
+            if responses:
+                c.execute("UPDATE delegated_tasks SET provider=?,status='awaiting_verification',result=?,error=?,updated=? WHERE id=?",
+                    (",".join(x["provider"] for x in responses),json.dumps({"mode":"parallel_consult","responses":responses}),json.dumps(failures) if failures else None,time.time(),task_id));c.commit();return
+        else:
+            for p in providers:
+                try:
+                    result,model=await provider_call(p,row["prompt"])
+                    c.execute("UPDATE delegated_tasks SET provider=?,status='awaiting_verification',result=?,error=NULL,updated=? WHERE id=?",(p,json.dumps({"model":model,"text":result}),time.time(),task_id));c.commit();return
+                except Exception as e:
+                    msg=type(e).__name__
+                    if isinstance(e,httpx.HTTPStatusError): msg += " HTTP "+str(e.response.status_code)+": "+e.response.text[:220]
+                    elif isinstance(e,(httpx.TimeoutException,httpx.NetworkError)): msg += " network/timeout failure"
+                    failures.append(p+":"+msg)
         c.execute("UPDATE delegated_tasks SET status='failed',error=?,updated=? WHERE id=?",(json.dumps(failures),time.time(),task_id));c.commit()
     finally: c.close()
 
@@ -77,7 +100,7 @@ async def run_task(task_id,providers):
 async def create_task(body:TaskIn,background:BackgroundTasks,user=Depends(get_current_user)):
     owner=str(getattr(user,"user_key",None) or getattr(user,"id",""))
     if not owner: raise HTTPException(401,"Authenticated user identity unavailable")
-    providers=choose(body.provider,body.task_type.lower())
+    providers=choose(body.providers if body.providers is not None else body.provider,body.task_type.lower())
     tid=str(uuid.uuid4());now=time.time();c=db()
     c.execute("INSERT INTO delegated_tasks(id,owner,prompt,kind,status,created,updated) VALUES(?,?,?,?,?,?,?)",(tid,owner,body.prompt,body.task_type,"queued",now,now));c.commit();c.close()
     background.add_task(run_task,tid,providers)
