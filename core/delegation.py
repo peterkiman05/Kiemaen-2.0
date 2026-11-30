@@ -2,9 +2,22 @@
 import asyncio, json, os, sqlite3, time, uuid
 from typing import Optional, List
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from core.auth import get_current_user
+from core.auth import get_current_user, get_session_user
+
+
+def authenticated_user(request: Request):
+    """Accept the live browser session cookie and the newer JWT cookie.
+
+    The web UI currently authenticates through the legacy email-OTP session;
+    the API login also supports session_jwt. Never trust a user ID from input.
+    """
+    legacy = get_session_user(request.cookies.get("session_token"))
+    if legacy:
+        return {"user_key": legacy["username"], "id": legacy["id"],
+                "role": "admin" if legacy.get("is_admin") else "user"}
+    return get_current_user(request=request, session_jwt=request.cookies.get("session_jwt"))
 
 router = APIRouter()
 DB = os.getenv("KIEMAEN_TASK_DB", "/tmp/kiemaen2_tasks.sqlite3")
@@ -96,15 +109,44 @@ async def run_task(task_id,providers):
         c.execute("UPDATE delegated_tasks SET status='failed',error=?,updated=? WHERE id=?",(json.dumps(failures),time.time(),task_id));c.commit()
     finally: c.close()
 
-@router.post("/tasks",status_code=202)
-async def create_task(body:TaskIn,background:BackgroundTasks,user=Depends(get_current_user)):
-    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""))
-    if not owner: raise HTTPException(401,"Authenticated user identity unavailable")
-    providers=choose(body.providers if body.providers is not None else body.provider,body.task_type.lower())
+def submit_task(owner: str, prompt: str, task_type: str, requested_provider, background: BackgroundTasks):
+    """Create a delegated task for a trusted server-derived account owner."""
+    providers=choose(requested_provider,task_type.lower())
     tid=str(uuid.uuid4());now=time.time();c=db()
-    c.execute("INSERT INTO delegated_tasks(id,owner,prompt,kind,status,created,updated) VALUES(?,?,?,?,?,?,?)",(tid,owner,body.prompt,body.task_type,"queued",now,now));c.commit();c.close()
+    c.execute("INSERT INTO delegated_tasks(id,owner,prompt,kind,status,created,updated) VALUES(?,?,?,?,?,?,?)",
+              (tid,owner,prompt,task_type,"queued",now,now))
+    c.commit();c.close()
     background.add_task(run_task,tid,providers)
-    return {"task_id":tid,"status":"queued","status_url":"/api/delegation/tasks/"+tid,"verification_required":True}
+    return {"task_id":tid,"status":"queued","status_url":"/api/delegation/tasks/"+tid,
+            "verification_required":True,"providers_requested":providers}
+
+def get_owned_task(owner: str, task_id: str):
+    c=db()
+    try:
+        row=c.execute("SELECT * FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone()
+        return public(row) if row else None
+    finally:
+        c.close()
+
+def verify_owned_task(owner: str, task_id: str, evidence: str):
+    c=db()
+    try:
+        row=c.execute("SELECT status FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone()
+        if not row: return None,"not_found"
+        if row["status"]!="awaiting_verification": return None,"not_ready"
+        c.execute("UPDATE delegated_tasks SET status='verified_by_user',evidence=?,updated=? WHERE id=? AND owner=?",
+                  (evidence,time.time(),task_id,owner))
+        c.commit()
+        row=c.execute("SELECT * FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone()
+        return public(row),None
+    finally:
+        c.close()
+
+@router.post("/tasks",status_code=202)
+async def create_task(body:TaskIn,background:BackgroundTasks,user=Depends(authenticated_user)):
+    owner=str(user.get("user_key") or user.get("id") or "")
+    if not owner: raise HTTPException(401,"Authenticated user identity unavailable")
+    return submit_task(owner,body.prompt,body.task_type,body.providers if body.providers is not None else body.provider,background)
 
 @router.get("/tasks")
 async def list_tasks(user=Depends(get_current_user)):
@@ -123,14 +165,12 @@ class VerifyIn(BaseModel):
     evidence: str = Field(min_length=8,max_length=8000)
 
 @router.post("/tasks/{task_id}/verify")
-async def verify_task(task_id:str,body:VerifyIn,user=Depends(get_current_user)):
-    owner=str(getattr(user,"user_key",None) or getattr(user,"id",""));c=db()
-    row=c.execute("SELECT status FROM delegated_tasks WHERE id=? AND owner=?",(task_id,owner)).fetchone()
-    if not row: c.close();raise HTTPException(404,"Task not found")
-    if row["status"]!="awaiting_verification": c.close();raise HTTPException(409,"Task has no provider result awaiting verification")
-    c.execute("UPDATE delegated_tasks SET status='verified_by_user',evidence=?,updated=? WHERE id=?",(body.evidence,time.time(),task_id));c.commit()
-    out=c.execute("SELECT * FROM delegated_tasks WHERE id=?",(task_id,)).fetchone();c.close()
-    return public(out)
+async def verify_task(task_id:str,body:VerifyIn,user=Depends(authenticated_user)):
+    owner=str(user.get("user_key") or user.get("id") or "")
+    row,error=verify_owned_task(owner,task_id,body.evidence)
+    if error=="not_found": raise HTTPException(404,"Task not found")
+    if error=="not_ready": raise HTTPException(409,"Task has no provider result awaiting verification")
+    return row
 
 @router.get("/status")
 async def delegation_status(user=Depends(get_current_user)):
